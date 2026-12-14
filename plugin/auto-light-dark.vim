@@ -33,8 +33,9 @@ function AfterModeChanged()
     endif
 endfunction
 
-call system("which defaults")
-let s:has_defaults = v:shell_error ==? 0
+let s:has_defaults = executable('defaults')
+let s:defaults_cmd = ['defaults', 'read', '-g', 'AppleInterfaceStyle']
+let s:startup_timeout_s = 0.5
 
 function ApplyDesiredMode(desired_interface_mode)
     if g:interface_mode ==? a:desired_interface_mode
@@ -66,16 +67,42 @@ endfunction
 
 function SetLightDarkMode(...)
     if s:has_defaults && has('job')
-        call job_start(
-            \ ['defaults', 'read', '-g', 'AppleInterfaceStyle'],
-            \ {'exit_cb': 'OnDefaultsExit'})
+        call job_start(s:defaults_cmd, {'exit_cb': 'OnDefaultsExit'})
         return
     endif
 
     call ApplyDesiredMode(FallbackDesiredMode())
 endfunction
 
-call SetLightDarkMode()
+" blocks so the first screen is drawn in the right mode instead of flashing
+function SetLightDarkModeSync()
+    if !(s:has_defaults && has('job'))
+        call SetLightDarkMode()
+        return
+    endif
+
+    let l:job = job_start(s:defaults_cmd, {'out_io': 'null', 'err_io': 'null'})
+    let l:start = reltime()
+    while job_status(l:job) ==# 'run'
+        if reltimefloat(reltime(l:start)) > s:startup_timeout_s
+            call job_stop(l:job, 'kill')
+            echomsg 'auto-light-dark: defaults timed out, using fallback mode'
+            call ApplyDesiredMode(FallbackDesiredMode())
+            return
+        endif
+        sleep 1m
+    endwhile
+
+    if job_status(l:job) !=# 'dead'
+        echomsg 'auto-light-dark: could not run defaults, using fallback mode'
+        call ApplyDesiredMode(FallbackDesiredMode())
+        return
+    endif
+
+    call OnDefaultsExit(l:job, job_info(l:job).exitval)
+endfunction
+
+call SetLightDarkModeSync()
 call timer_start(g:auto_light_dark_update_ms, "SetLightDarkMode", {"repeat": -1})
 
 let &cpo = s:save_cpo
